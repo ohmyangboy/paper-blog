@@ -3,8 +3,8 @@ class Paper < Formula
 
   desc "Minimal Markdown static site generator and writing CLI"
   homepage "https://github.com/ohmyangboy/paper-blog"
-  url "https://github.com/ohmyangboy/paper-blog/archive/refs/tags/v0.1.8.tar.gz"
-  sha256 "fa0dc6fab65c0749c4f94a1acaec42ef499050a045febbfe6394c4c770a9fd1b"
+  url "https://github.com/ohmyangboy/paper-blog/archive/refs/tags/v0.1.9.tar.gz"
+  sha256 "7a7ec2278161eecc82248224c6e00984d895e0944a02d503caeb5d1bfd20d567"
   license "GPL-3.0-only"
 
   depends_on "python@3.12"
