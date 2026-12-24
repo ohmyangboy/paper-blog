@@ -162,6 +162,8 @@ class PaperI18nTests(unittest.TestCase):
         post_en = (site_dir / "out" / "posts" / "post-1" / "index.html").read_text(encoding="utf-8")
         self.assertIn("Draft Preview", post_en)
         self.assertIn('aria-label="Back to home"', post_en)
+        self.assertIn('aria-label="Presentation mode"', post_en)
+        self.assertIn('aria-label="Exit presentation"', post_en)
         self.assertIn("Image not found: nonexistent.png", post_en)
 
         # 2. Build in Chinese

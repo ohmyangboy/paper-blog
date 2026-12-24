@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 from dataclasses import asdict, dataclass, field
@@ -525,17 +526,21 @@ def _parse_scalar(value: str) -> Any:
     return stripped
 
 
+def _frontmatter_end(lines: list[str]) -> int | None:
+    if not lines or lines[0].strip() != "---":
+        return None
+    return next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+
+
 def parse_frontmatter(source: str) -> tuple[dict[str, Any], str]:
     """Parse the deliberately small, documented Paper frontmatter profile."""
 
+    source = source.removeprefix("\ufeff")
     if not source.startswith("---"):
         return {"published": False}, source.strip()
     lines = source.splitlines()
-    if not lines or lines[0].strip() != "---":
-        return {"published": False}, source.strip()
-    try:
-        closing = next(index for index in range(1, len(lines)) if lines[index].strip() == "---")
-    except StopIteration:
+    closing = _frontmatter_end(lines)
+    if closing is None:
         return {"published": False}, source.strip()
     metadata: dict[str, Any] = {"published": False}
     for line in lines[1:closing]:
@@ -1259,15 +1264,73 @@ def _slug_for(path: Path) -> str:
     return slug or "post"
 
 
+def _post_paths(posts_dir: Path) -> Iterable[Path]:
+    for path in sorted(posts_dir.glob("*.md")):
+        if path.name.lower() not in {"index.md", "readme.md"} and path.is_file():
+            yield path
+
+
+def _import_draft(path: Path) -> None:
+    """Add Paper fields without reserializing an author's metadata or body."""
+    original = path.lstat()
+    if not stat.S_ISREG(original.st_mode) or original.st_nlink != 1:
+        return
+    raw = path.read_bytes().decode("utf-8")
+    source = raw.removeprefix("\ufeff")
+    newline = "\r\n" if "\r\n" in source else "\n"
+    date = _dt.date.fromtimestamp(original.st_mtime).isoformat()
+    fields = [f"date: {date}", "published: false"]
+    if source.split("\n", 1)[0].strip() == "---":
+        lines = source.splitlines(keepends=True)
+        end = _frontmatter_end(lines)
+        if end is None:
+            return  # An unfinished header may still be open in the editor.
+        keys = {line.split(":", 1)[0].strip() for line in lines[1:end] if ":" in line}
+        if "i18n" in keys or "published" in keys:
+            return
+        if "date" in keys:
+            fields = ["published: false"]
+        updated = lines[0] + newline.join(fields) + newline + "".join(lines[1:])
+    else:
+        updated = newline.join(["---", *fields, "---", "", source])
+    if raw.startswith("\ufeff"):
+        updated = "\ufeff" + updated
+
+    # Write next to the original, retaining its permissions and sorting date.
+    if not os.access(path, os.W_OK):
+        raise PermissionError(path)
+    handle = tempfile.NamedTemporaryFile(dir=path.parent, prefix=".paper-", delete=False)
+    temporary = Path(handle.name)
+    try:
+        with handle:
+            handle.write(updated.encode("utf-8"))
+        shutil.copystat(path, temporary)
+        current = path.lstat()
+        if (current.st_ino, current.st_ctime_ns) != (original.st_ino, original.st_ctime_ns):
+            return  # The author changed this file while we were preparing it.
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def import_drafts(posts_dir: Path) -> list[tuple[Path, OSError | UnicodeError]]:
+    """Import only untagged articles, leaving homepages and existing posts alone."""
+    errors = []
+    for path in _post_paths(posts_dir):
+        try:
+            _import_draft(path)
+        except (OSError, UnicodeError) as error:
+            errors.append((path, error))
+    return errors
+
+
 def discover_posts(posts_dir: Path, *, include_drafts: bool = True) -> list[Post]:
     posts_dir = posts_dir.expanduser().resolve()
     if not posts_dir.exists():
         return []
     result: list[Post] = []
     seen_slugs: dict[str, Path] = {}
-    for source_path in sorted(posts_dir.glob("*.md")):
-        if source_path.name.lower() in {"index.md", "readme.md"}:
-            continue
+    for source_path in _post_paths(posts_dir):
         metadata, body = parse_frontmatter(source_path.read_text(encoding="utf-8"))
         if "i18n" in metadata:
             continue
@@ -1340,8 +1403,8 @@ def create_homepage(config: PaperConfig, language: str) -> Path:
     if language in existing or target.exists():
         raise ValueError(t("homepage_language_exists", language=language, path=existing.get(language, target)))
     lines = source.splitlines(keepends=True)
-    closing = next((index for index in range(1, len(lines)) if lines[index].strip() == "---"), None)
-    if lines and lines[0].strip() == "---" and closing is not None:
+    closing = _frontmatter_end(lines)
+    if closing is not None:
         header = "".join(line for line in lines[1:closing] if not re.match(r"^\s*i18n\s*:", line))
         source = f"---\ni18n: {language}\n{header}" + "".join(lines[closing:])
     else:
@@ -1577,10 +1640,11 @@ footer { margin-top: 4rem; text-align: center; }
 .footer-brand { font-family: Georgia, Cambria, Baskerville, "Times New Roman", serif; font-style: italic; font-size: 0.725rem; letter-spacing: 0.04em; color: var(--text); text-decoration: none; opacity: 0.12; transition: opacity 0.2s ease, color 0.2s ease; }
 .footer-brand:hover { opacity: 0.5; color: var(--primary); }
 .footer-row { display: inline-flex; align-items: center; justify-content: center; gap: 0.55rem; }
-.footer-theme { display: inline-flex; align-items: center; justify-content: center; width: 1.5rem; height: 1.5rem; padding: 0; border: 0; border-radius: 999px; background: none; color: var(--text); opacity: 0.12; cursor: pointer; transition: opacity 0.2s ease, color 0.2s ease; }
-.footer-theme:hover { opacity: 0.5; color: var(--primary); }
-.footer-theme:focus-visible { opacity: 0.6; outline: 2px solid var(--primary); outline-offset: 2px; }
-.footer-theme svg { display: none; width: 0.8rem; height: 0.8rem; }
+.footer-theme, .pre-open { display: inline-flex; align-items: center; justify-content: center; width: 1.5rem; height: 1.5rem; padding: 0; border: 0; border-radius: 999px; background: none; color: var(--text); opacity: 0.12; cursor: pointer; transition: opacity 0.2s ease, color 0.2s ease; }
+.footer-theme:hover, .pre-open:hover { opacity: 0.5; color: var(--primary); }
+.footer-theme:focus-visible, .pre-open:focus-visible { opacity: 0.6; outline: 2px solid var(--primary); outline-offset: 2px; }
+.footer-theme svg, .pre-open svg { width: 0.8rem; height: 0.8rem; }
+.footer-theme svg, .pre-open[hidden] { display: none; }
 .footer-theme .theme-icon-auto { display: block; }
 :root[data-theme="light"] .footer-theme .theme-icon-auto, :root[data-theme="dark"] .footer-theme .theme-icon-auto { display: none; }
 :root[data-theme="light"] .footer-theme .theme-icon-light { display: block; }
@@ -1716,15 +1780,49 @@ _THEME_ICONS = {
 }
 
 
+def _line_icon(paths: str, css_class: str = "") -> str:
+    return (
+        f'<svg class="{css_class}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"'
+        f' fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"'
+        f' stroke-linejoin="round" aria-hidden="true">{paths}</svg>'
+    )
+
+
+def _presentation_button(action: str, paths: str, attrs: str = "") -> str:
+    label = html.escape(t(f"presentation_{action}"), quote=True)
+    title = f' title="{label}"' if action == "open" else ""
+    return (
+        f'<button type="button" class="pre-{action}" aria-label="{label}"{title}{attrs}>'
+        f'{_line_icon(paths)}</button>'
+    )
+
+
+def _presentation_dialog() -> str:
+    label = html.escape(t("presentation_open"), quote=True)
+    close = _presentation_button(
+        "close",
+        '<circle class="pre-track" cx="12" cy="12" r="10"/>'
+        '<circle class="pre-progress" cx="12" cy="12" r="10" transform="rotate(-90 12 12)" pathLength="100"/>'
+        '<path d="m8.5 8.5 7 7m0-7-7 7"/>',
+        ' aria-describedby="pre-position"',
+    )
+    previous = _presentation_button("previous", '<path d="m15 6-6 6 6 6"/>')
+    next_page = _presentation_button("next", '<path d="m9 6 6 6-6 6"/>')
+    script = (Path(__file__).parent / "assets" / "presentation.js").read_text(encoding="utf-8")
+    return (
+        f'<dialog class="presentation" aria-label="{label}">'
+        '<div class="pre-stage" tabindex="-1" autofocus></div>'
+        f'<div class="pre-navigation">{previous}<span id="pre-position" role="status" aria-atomic="true"></span>{next_page}</div>'
+        f'{close}</dialog><script>{script}</script>'
+    )
+
+
 def _theme_toggle() -> str:
     """One quiet footer control that cycles light → dark → follow the system."""
 
     labels = {mode: html.escape(t(f"theme_{mode}"), quote=True) for mode in ("light", "dark", "auto")}
     icons = "".join(
-        f'<svg class="theme-icon theme-icon-{mode}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"'
-        f' fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"'
-        f' stroke-linejoin="round" aria-hidden="true">{paths}</svg>'
-        for mode, paths in _THEME_ICONS.items()
+        _line_icon(paths, f"theme-icon theme-icon-{mode}") for mode, paths in _THEME_ICONS.items()
     )
     return (
         f'<button type="button" class="footer-theme" aria-label="{labels["auto"]}" title="{labels["auto"]}"'
@@ -1785,11 +1883,13 @@ def _page_social_metadata(
     )
 
 
-def _layout(config: PaperConfig, title: str, body: str, *, draft: bool = False, live_reload: bool = False, home: bool = False, metadata: str = "", homepage_links: list[HomepageLink] | None = None, homepage_choice: str = "", language: str = "") -> str:
+def _layout(config: PaperConfig, title: str, body: str, *, draft: bool = False, live_reload: bool = False, home: bool = False, metadata: str = "", homepage_links: list[HomepageLink] | None = None, homepage_choice: str = "", language: str = "", article: bool = False) -> str:
     marker = f'<p><strong>{t("draft_preview")}</strong></p>' if draft else ""
     script = _live_reload_script() if live_reload else ""
     favicon = html.escape(_favicon_href(config), quote=True)
     lightbox = _image_lightbox()
+    presentation_css = (Path(__file__).parent / "assets" / "presentation.css").read_text(encoding="utf-8") if article else ""
+    presentation = _presentation_dialog() if article else ""
     page_title = config.site_name if title == config.site_name else f"{title} | {config.site_name}"
     container_class = "container home-container" if home else "container"
     katex_head = '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous">'
@@ -1804,7 +1904,7 @@ def _layout(config: PaperConfig, title: str, body: str, *, draft: bool = False, 
     language_menu = homepage_language_menu(homepage_links, homepage_choice)
     language_script = homepage_language_script() if language_menu else ""
     player_script = video_script() if 'class="paper-video"' in body else ""
-    return f"""<!doctype html><html lang="{html_lang}"{direction}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">{theme_bootstrap}{language_bootstrap}<meta name="referrer" content="strict-origin-when-cross-origin"><meta name="theme-color" content="{html.escape(config.color, quote=True)}"><link rel="icon" href="{favicon}">{katex_head}<title>{html.escape(page_title)}</title>{metadata}<style>{_css(config)}</style></head><body><div class="{container_class}">{marker}{body}</div><footer><span class="footer-row"><a href="{PAPER_PROJECT_URL}" target="_blank" rel="noopener noreferrer" class="footer-brand">Paper Blog</a>{language_menu}{theme_toggle}</span></footer>{lightbox}{script}{theme_script}{language_script}{player_script}{katex_scripts}</body></html>"""
+    return f"""<!doctype html><html lang="{html_lang}"{direction}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">{theme_bootstrap}{language_bootstrap}<meta name="referrer" content="strict-origin-when-cross-origin"><meta name="theme-color" content="{html.escape(config.color, quote=True)}"><link rel="icon" href="{favicon}">{katex_head}<title>{html.escape(page_title)}</title>{metadata}<style>{_css(config)}{presentation_css}</style></head><body><div class="{container_class}">{marker}{body}</div><footer><span class="footer-row"><a href="{PAPER_PROJECT_URL}" target="_blank" rel="noopener noreferrer" class="footer-brand">Paper Blog</a>{language_menu}{theme_toggle}</span></footer>{presentation}{lightbox}{script}{theme_script}{language_script}{player_script}{katex_scripts}</body></html>"""
 
 
 def _write(path: Path, content: str) -> None:
@@ -1952,20 +2052,27 @@ def build_site(config: PaperConfig, *, include_drafts: bool = False, live_reload
             rendered_posts: dict[str, str] = {}
             back_title = html.escape(t("back_to_home"), quote=True)
             back_href = html.escape(_href(config, "/"), quote=True)
+            present = _presentation_button(
+                "open", '<path d="M2 3h20M4 3v12h16V3M12 15v3m-4 3 4-3 4 3"/><path d="m10 7 4 2-4 2z"/>',
+                ' aria-haspopup="dialog" hidden',
+            )
             for post in posts:
                 if not post.published and not include_drafts:
                     continue
                 rendered_content = render_markdown(post.content, asset_base=asset_base, base_path=base_path, posts_dir=posts_dir)
                 rendered_posts[post.slug] = rendered_content
                 back_icon = f'<a href="{back_href}" class="back-icon" title="{back_title}" aria-label="{back_title}"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg></a>'
-                article = f'<main><article><h1>{back_icon}{html.escape(post.title)}</h1><p class="post-date">{html.escape(post.date)}</p>'
+                article = (
+                    f'<main><article><div class="post-heading"><h1>{back_icon}{html.escape(post.title)}</h1>{present}</div>'
+                    f'<p class="post-date">{html.escape(post.date)}</p>'
+                )
                 article += f'<div class="markdown">{rendered_content}</div></article></main>'
                 post_metadata = _page_social_metadata(
                     config, temp_parent, title=post.title, rendered=rendered_content,
                     path=f"/posts/{post.slug}/", description=post.description, image=post.og_image,
                     default_image=default_image, page_type="article", date=post.date, draft=not post.published,
                 )
-                _write(temp_parent / "posts" / post.slug / "index.html", _layout(config, post.title, article, draft=not post.published, live_reload=live_reload, metadata=post_metadata, homepage_links=homepage_links))
+                _write(temp_parent / "posts" / post.slug / "index.html", _layout(config, post.title, article, draft=not post.published, live_reload=live_reload, metadata=post_metadata, homepage_links=homepage_links, article=True))
 
             _copy_default_icon(temp_parent, config)
             _copy_referenced_assets(temp_parent, posts_dir, asset_base, compress=config.compress, absolute_asset_base=_absolute_href(config, "/assets/"))

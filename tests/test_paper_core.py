@@ -1,3 +1,4 @@
+import datetime as dt
 import json
 import os
 import shutil
@@ -19,6 +20,7 @@ from paper_runtime.core import (
     _site_root,
     build_site,
     discover_posts,
+    import_drafts,
     load_config,
     load_local_config,
     normalize_git_remote,
@@ -470,6 +472,63 @@ $$
             self.assertEqual([post.slug for post in posts], ["private"])
             self.assertFalse(posts[0].published)
 
+    def test_import_drafts_preserves_body_dates_permissions_and_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            note = root / "note.md"
+            body = b"\n# Title  \n\nText\n\n"
+            note.write_bytes(body)
+            note.chmod(0o640)
+            modified = dt.datetime(2020, 2, 29, 12).timestamp()
+            os.utime(note, (modified, modified))
+            before = note.stat()
+            other = root / "other.md"
+            content = b"\xef\xbb\xbf---\r\n# comment\r\ndate: 2001-03-04\r\ntags: [a, b]\r\n---\r\nBody"
+            other.write_bytes(content)
+            self.assertEqual(import_drafts(root), [])
+            self.assertEqual(note.read_bytes(), b"---\ndate: 2020-02-29\npublished: false\n---\n\n" + body)
+            self.assertEqual(note.stat().st_mtime_ns, before.st_mtime_ns)
+            self.assertEqual(note.stat().st_mode, before.st_mode)
+            self.assertEqual(other.read_bytes(), content.replace(b"---\r\n", b"---\r\npublished: false\r\n", 1))
+            self.assertEqual([(p.slug, p.date, p.published) for p in discover_posts(root)], [
+                ("other", "2001-03-04", False), ("note", "2020-02-29", False),
+            ])
+            after = note.stat()
+            self.assertEqual(import_drafts(root), [])
+            self.assertEqual(note.stat().st_ino, after.st_ino)
+            self.assertEqual(discover_posts(root, include_drafts=False), [])
+
+    def test_import_drafts_skips_homepages_existing_flags_and_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "README.md": "Guidance",
+                "index.md": "Homepage",
+                "welcome.md": "---\ni18n: en\n---\nHome",
+                "live.md": "---\npublished: true\n---\nLive",
+                "draft.md": "---\npublished: false\n---\nDraft",
+                "editing.md": "---\ntitle: unfinished",
+                "external.txt": "Outside",
+            }
+            for name, text in files.items():
+                (root / name).write_text(text, encoding="utf-8")
+            linked = root / "linked.md"
+            linked.symlink_to(root / "external.txt")
+            self.assertEqual(import_drafts(root), [])
+            self.assertTrue(linked.is_symlink())
+            for name, text in files.items():
+                self.assertEqual((root / name).read_text(encoding="utf-8"), text)
+
+    def test_failed_draft_write_preserves_original_and_removes_temporary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "draft.md"
+            path.write_bytes(b"Original")
+            with mock.patch.object(Path, "replace", side_effect=OSError("disk full")):
+                errors = import_drafts(path.parent)
+            self.assertEqual(errors[0][0], path)
+            self.assertEqual(path.read_bytes(), b"Original")
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
     def test_discovery_sorts_by_file_modification_time_not_frontmatter_date(self):
         with tempfile.TemporaryDirectory() as root:
             posts_dir = Path(root)
@@ -783,6 +842,52 @@ $$
             # 圆角配置进入 CSS 变量，供所有 Markdown 图片使用
             self.assertIn("--image-radius: 14px", index)
             self.assertIn("border-radius: var(--image-radius, 8px)", index)
+
+    def test_presentation_enhances_only_articles_and_reuses_rendered_content(self):
+        with tempfile.TemporaryDirectory() as root:
+            posts = Path(root) / "posts"
+            posts.mkdir()
+            body = (
+                "## First section\n\n[Read more](/posts/other/)\n\n---\n\n"
+                "![Lake](assets/a.jpg) ![Cliff](assets/b.jpg)\n\n*Figure 1*\n\n"
+                "```text\n---\n```\n"
+            )
+            (posts / "demo.md").write_text(
+                "---\ntitle: A & B\npublished: true\n---\n\n" + body, encoding="utf-8",
+            )
+            output = build_site(PaperConfig(
+                posts_dir=posts, site_dir=Path(root) / "site", site_url="https://example.org/blog",
+                color="#3272C8",
+            ))
+            article = (output / "posts/demo/index.html").read_text(encoding="utf-8")
+            self.assertIn('A &amp; B</h1><button type="button" class="pre-open"', article)
+            self.assertIn('aria-haspopup="dialog" hidden', article)
+            self.assertIn('<dialog class="presentation" aria-label="放映模式">', article)
+            self.assertIn("root.requestFullscreen({navigationUI: 'hide'})", article)
+            self.assertIn("document.addEventListener('fullscreenchange'", article)
+            self.assertIn("document.exitFullscreen()", article)
+            self.assertIn('aria-describedby="pre-position"', article)
+            self.assertIn("--primary: #3272C8", article)
+            self.assertIn("--pre-accent: var(--primary)", article)
+            self.assertRegex(article, r"--pre-accent: color-mix\([^)]*var\(--primary\).*var\(--text\)")
+            self.assertRegex(article, r"\.pre-close \.pre-progress\s*\{[^}]*stroke: var\(--pre-accent\)")
+            self.assertIn(".pre-close svg { width: 1.95rem; height: 1.95rem; }", article)
+            self.assertNotRegex(article, r"\.pre-close\s*\{[^}]*opacity:")
+            self.assertIn(".pre-close path { opacity: 0;", article)
+            self.assertIn('<span id="pre-position" role="status" aria-atomic="true">', article)
+            self.assertRegex(article, r'class="pre-close"[^>]*><svg[^>]*><circle class="pre-track"[^>]*><circle class="pre-progress"')
+            for label in ("上一页", "下一页", "退出放映"):
+                self.assertIn(f'aria-label="{label}"', article)
+            rendered = render_markdown(body, asset_base="/blog/assets/", base_path="/blog", posts_dir=posts)
+            self.assertIn(f'<div class="markdown">{rendered}</div></article>', article)
+            self.assertEqual(article.count("<em>Figure 1</em>"), 1)
+            self.assertIn('href="/blog/posts/other/"', article)
+            self.assertIn('src="/blog/assets/a.jpg"', article)
+            for path in ("index.html", "404.html", "rss.xml"):
+                page = (output / path).read_text(encoding="utf-8")
+                self.assertNotIn('class="pre-open"', page)
+                self.assertNotIn('class="presentation"', page)
+                self.assertNotIn("pre-stage", page)
 
     def test_writing_rss_link_respects_site_base_path(self):
         with tempfile.TemporaryDirectory() as root:

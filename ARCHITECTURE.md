@@ -18,7 +18,7 @@ Python 是用户可见的唯一 runtime，也是唯一 build graph。Node、npm�
 
 - 原稿：`paper link` 关联的目录，默认只扫描顶层 `.md`。
 - 配置：`~/.paper/config.json`（设置 `PAPER_HOME` 可用于测试或隔离环境）。
-- 项目库：本地项目初始化后，其 `.paper-config.json` 会以软链接形式登记到 `~/.paper/projects/`；`paper all`（`paper -a`）只列出链接仍然有效的项目，项目删除或移动后自动从列表消失，不做复制。
+- 项目库：本地项目初始化后，其 `.paper-config.json` 会以软链接形式登记到 `~/.paper/projects/`；`paper all`（`paper -a`）先读取全局配置，再列出链接仍然有效的本地项目，项目删除或移动后自动从列表消失，不做复制。
 - 生成物：`~/.paper/site/out`，构建使用临时目录和备份交换，避免失败时先删除旧站点。
 - 资源：渲染完成后从生成 HTML 收集当前引用，只把对应的 `posts/assets/` 文件复制到 `out/assets/`；生产构建不带草稿专属资源，预览构建包含草稿资源。源素材不做破坏性清理，符号链接直接拒绝。
 - 分享：首页与文章页在静态 HTML head 中输出 OG/Twitter Card 元数据；页面 `og_image` 优先于配置 `ogImage`，都未设置时由 Pillow 和随包的 OFL 中文字体生成 1200×630 PNG。OG 专用附件沿用资源引用复制流程；自动图使用内容摘要命名，在同一临时构建树内生成。

@@ -20,7 +20,7 @@ import time
 import tty
 import unicodedata
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from urllib.parse import quote
@@ -32,6 +32,7 @@ from paper_runtime.core import (
     DEFAULT_ICON,
     DEFAULT_IMAGE_RADIUS,
     DEFAULT_INDEX,
+    DEFAULT_SITE_NAME,
     MAX_IMAGE_RADIUS,
     GitRemoteInfo,
     PaperConfig,
@@ -43,6 +44,7 @@ from paper_runtime.core import (
     create_homepage,
     discover_homepages,
     discover_posts,
+    import_drafts,
     load_config,
     load_local_config,
     normalize_git_remote,
@@ -79,7 +81,7 @@ from paper_runtime.preview import (
     restart_preview,
 )
 
-VERSION = "0.1.8"
+VERSION = "0.1.9"
 DEFAULT_POSTS_DIR = Path.home() / "Documents" / "Paper" / "posts"
 TERRACOTTA = "\033[38;2;217;119;87m"
 GREEN = "\033[32m"
@@ -127,6 +129,27 @@ def _restore_terminal_screen() -> None:
 
 atexit.register(_restore_terminal_screen)
 
+
+@dataclass(frozen=True)
+class _MenuProject:
+    config: PaperConfig
+    local_dir: Path | None = None
+
+    @property
+    def path(self) -> Path:
+        return self.local_dir or self.config.posts_dir
+
+    @property
+    def name(self) -> str:
+        if self.local_dir is not None:
+            return self.local_dir.name
+        name = self.config.site_name
+        if name == DEFAULT_SITE_NAME:
+            name = self.path.name or name
+        return t("global_project", name=name)
+
+
+_ACTIVE_PROJECT: _MenuProject | None = None
 _PREVIEW_URL = ""
 
 
@@ -139,9 +162,24 @@ def _set_preview_url(url: str | None) -> None:
 
 def _banner_lines() -> list[str]:
     lines = [PAPER_BANNER]
+    if _ACTIVE_PROJECT:
+        lines[0] += f"  {GRAY}·{RESET}  {BOLD}{_ACTIVE_PROJECT.name}{RESET}"
+        directory = _ACTIVE_PROJECT.local_dir
+        posts = _ACTIVE_PROJECT.config.posts_dir
+        if directory is not None:
+            lines.append(f"  {GRAY}{t('project_directory', path=_short_path(directory))}{RESET}")
+        if directory is None or posts not in (directory, directory / "posts"):
+            lines.append(f"  {GRAY}{t('status_posts_dir', path=_short_path(posts))}{RESET}")
     if _PREVIEW_URL:
         lines.append(f"  {TERRACOTTA}{t('dashboard_preview_url', url=_PREVIEW_URL)}{RESET}")
     return lines
+
+
+def _print_banner() -> int:
+    lines = _banner_lines()
+    print("\n".join(lines))
+    columns = max(1, shutil.get_terminal_size().columns)
+    return sum(math.ceil(_display_width(_strip_ansi(line)) / columns) for line in lines)
 
 
 def _error(message: str, code: int = 2) -> int:
@@ -192,12 +230,12 @@ def _terminal_menu(
         sys.stdout.write("\033[?25l")
         while True:
             _clear_screen()
-            print("\n".join(_banner_lines()))
+            banner_height = _print_banner()
             print(f"\n  {title}\n")
             start, end = _menu_window(
                 len(options),
                 selected,
-                reserved_lines=7 + title.count("\n") + bool(footer_message) + bool(_PREVIEW_URL),
+                reserved_lines=6 + banner_height + title.count("\n") + bool(footer_message),
             )
             if start:
                 print(f"{GRAY}{t('menu_more_above', count=start)}{RESET}")
@@ -205,7 +243,7 @@ def _terminal_menu(
                 _key, label, description = options[index]
                 active = index == selected
                 prefix = f"{TERRACOTTA}> {index + 1}.{RESET}" if active else f"  {index + 1}."
-                label_cell = f"{label:<11}"
+                label_cell = label + " " * max(0, 11 - _display_width(label))
                 rendered_label = f"{TERRACOTTA}{label_cell}{RESET}" if active else label_cell
                 rendered_desc = f"{TERRACOTTA}{description}{RESET}" if active else f"{GRAY}{description}{RESET}"
                 print(f"{prefix}  {rendered_label}  {rendered_desc}")
@@ -253,9 +291,9 @@ def _terminal_multiselect(title: str, options: list[tuple[str, str, str]]) -> li
         sys.stdout.write("\033[?25l")
         while True:
             _clear_screen()
-            print("\n".join(_banner_lines()))
+            banner_height = _print_banner()
             print(f"\n  {title}\n")
-            start, end = _menu_window(len(options), selected_index, reserved_lines=7 + title.count("\n") + bool(_PREVIEW_URL))
+            start, end = _menu_window(len(options), selected_index, reserved_lines=6 + banner_height + title.count("\n"))
             if start:
                 print(f"{GRAY}{t('menu_more_above', count=start)}{RESET}")
             for index in range(start, end):
@@ -326,12 +364,27 @@ def _require_linked(local: bool = False, local_dir: Path | str | None = None) ->
         return None
 
 
+def _import_project_drafts(config: PaperConfig) -> None:
+    # An uninitialized -l directory may just be an arbitrary code repository.
+    if config.config_path is None or not config.config_path.is_file():
+        return
+    for path, error in import_drafts(config.posts_dir):
+        print(t("draft_import_failed", path=path, error=error), file=sys.stderr)
+
+
+def _writing_config(local: bool, local_dir: Path | str | None) -> PaperConfig | None:
+    config = _require_linked(local=local, local_dir=local_dir)
+    if config is not None:
+        _import_project_drafts(config)
+    return config
+
+
 def _project_post_count(config: PaperConfig) -> int:
-    """Count Markdown posts (excluding the homepage) for a project overview."""
+    """Use the same article and homepage rules as paper status."""
 
     try:
-        return sum(1 for path in config.posts_dir.glob("*.md") if path.name != "index.md")
-    except OSError:
+        return len(discover_posts(config.posts_dir))
+    except (OSError, ValueError):
         return 0
 
 
@@ -1547,7 +1600,7 @@ def _open_editor(path: Path, config: PaperConfig) -> None:
 
 
 def cmd_new(title: str | None, local: bool = False, local_dir: Path | str | None = None) -> int:
-    config = _require_linked(local=local, local_dir=local_dir)
+    config = _writing_config(local=local, local_dir=local_dir)
     if config is None:
         return 2
     if not title:
@@ -1636,7 +1689,7 @@ def _list_items(config: PaperConfig) -> list[Post]:
 
 
 def cmd_list(local: bool = False, local_dir: Path | str | None = None) -> int:
-    config = _require_linked(local=local, local_dir=local_dir)
+    config = _writing_config(local=local, local_dir=local_dir)
     if config is None:
         return 2
     posts = _list_items(config)
@@ -1716,55 +1769,63 @@ def cmd_list(local: bool = False, local_dir: Path | str | None = None) -> int:
             _pause()
 
 
+def _project_library() -> dict[str, _MenuProject]:
+    # A global site has no local config link. Key it by mode, since its posts
+    # directory can also be a registered local project with different settings.
+    projects: dict[str, _MenuProject] = {}
+    config = _dashboard_config(False, None)
+    if config is not None:
+        projects["global"] = _MenuProject(config)
+    for project in registered_projects():
+        projects[str(project.path)] = _MenuProject(project.config, project.path)
+    return projects
+
+
+def _project_description(project: _MenuProject) -> str:
+    path = _short_path(project.path)
+    count = _project_post_count(project.config)
+    columns = shutil.get_terminal_size().columns
+    available = columns - 9 - max(11, _display_width(project.name))
+    available -= _display_width(t("all_project_meta", path="", count=count))
+    # Keep the meaningful tail of long iCloud paths on the same menu row.
+    parts = path.split("/")
+    if _display_width(path) > available and len(parts) > 3:
+        for start in range(2, len(parts)):
+            path = "/".join([parts[0], "…", *parts[start:]])
+            if _display_width(path) <= available:
+                break
+    return t("all_project_meta", path=path, count=count)
+
+
 def cmd_all() -> int:
-    """Browse every project registered in the global Paper home."""
+    """Browse the default site and the registered local projects."""
 
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
-    projects = registered_projects()
-    if not interactive:
-        if not projects:
-            print(t("all_empty"))
-            return 0
-        print(t("all_list_header", count=len(projects)))
-        for project in projects:
-            print(
-                t(
-                    "all_list_line",
-                    name=project.name,
-                    path=project.path,
-                    count=_project_post_count(project.config),
-                )
-            )
-        return 0
-
     while True:
-        projects = registered_projects()
+        projects = _project_library()
         if not projects:
             print(t("all_empty"))
             return 0
+        if not interactive:
+            print(t("all_list_header", count=len(projects)))
+            for project in projects.values():
+                print(t("all_list_line", name=project.name, path=project.path, count=_project_post_count(project.config)))
+            return 0
+
         options = [
-            (
-                str(project.path),
-                project.name,
-                t(
-                    "all_project_meta",
-                    path=_short_path(project.path),
-                    count=_project_post_count(project.config),
-                ),
-            )
-            for project in projects
+            (key, project.name, _project_description(project))
+            for key, project in projects.items()
         ] + [("back", t("back"), t("config_item_back"))]
         selected = _terminal_menu(t("all_header", count=len(projects)), options)
         if selected in {None, "back"}:
             return 0
-        project = next((item for item in projects if str(item.path) == selected), None)
-        if project is None:
-            continue
-        run_dashboard(local=True, local_dir=project.path)
+        project = projects.get(selected)
+        if project is not None:
+            run_dashboard(local=project.local_dir is not None, local_dir=project.local_dir)
 
 
 def cmd_build(preview: bool = False, local: bool = False, local_dir: Path | str | None = None) -> int:
-    config = _require_linked(local=local, local_dir=local_dir)
+    config = _writing_config(local=local, local_dir=local_dir)
     if config is None:
         return 2
     output = build_site(config, include_drafts=preview)
@@ -1773,7 +1834,7 @@ def cmd_build(preview: bool = False, local: bool = False, local_dir: Path | str 
 
 
 def cmd_serve(port: int = DEFAULT_PREVIEW_PORT, local: bool = False, local_dir: Path | str | None = None) -> int:
-    config = _require_linked(local=local, local_dir=local_dir)
+    config = _writing_config(local=local, local_dir=local_dir)
     if config is None:
         return 2
     preview_config = replace(config, site_dir=config.site_dir / ".preview")
@@ -2102,7 +2163,7 @@ def cmd_deploy(local: bool = False, local_dir: Path | str | None = None) -> int:
 
 
 def cmd_publish(all_posts: bool, slugs: list[str], local: bool = False, local_dir: Path | str | None = None) -> int:
-    config = _require_linked(local=local, local_dir=local_dir)
+    config = _writing_config(local=local, local_dir=local_dir)
     if config is None:
         return 2
     posts = discover_posts(config.posts_dir)
@@ -2149,7 +2210,7 @@ def cmd_publish(all_posts: bool, slugs: list[str], local: bool = False, local_di
 
 
 def cmd_status(local: bool = False, local_dir: Path | str | None = None) -> int:
-    config = _require_linked(local=local, local_dir=local_dir)
+    config = _writing_config(local=local, local_dir=local_dir)
     if config is None:
         return 2
     posts = discover_posts(config.posts_dir)
@@ -2571,25 +2632,25 @@ def _stop_dashboard_preview(handle: PreviewHandle | None) -> None:
 
 
 def run_dashboard(startup_notice: str = "", local: bool = False, local_dir: Path | str | None = None) -> int:
+    global _ACTIVE_PROJECT
     exit_armed = False
-    is_directory_mode = local or local_dir is not None
-    if is_directory_mode:
-        try:
-            _sync_local_registration(load_local_config(local_dir or "."))
-        except ConfigError:
-            pass
+    directory = Path(local_dir or ".").expanduser().resolve() if local or local_dir is not None else None
     preview_config = _dashboard_config(local, local_dir)
-    if preview_config is not None and sys.stdin.isatty() and sys.stdout.isatty():
-        print(t("preview_starting"))
-        sys.stdout.flush()
+    if preview_config is not None:
+        if directory is not None:
+            _sync_local_registration(preview_config)
+        _import_project_drafts(preview_config)
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            print(t("preview_starting"))
+            sys.stdout.flush()
     preview_handle = _start_dashboard_preview(preview_config, local=local, local_dir=local_dir)
     notice = ""
     enter_alt_screen()
     try:
         while True:
-            mode_prefix = t("dashboard_mode_prefix", dir_name=Path(local_dir or '.').resolve().name) if is_directory_mode else ""
+            _ACTIVE_PROJECT = _MenuProject(preview_config, directory) if preview_config else None
             header_lines = [line for line in (startup_notice, notice) if line]
-            header_lines.append(f"{mode_prefix}{t('dashboard_prompt')}")
+            header_lines.append(t("dashboard_prompt"))
             prompt_header = "\n\n".join(header_lines)
             action = _terminal_menu(
                 prompt_header,
@@ -2624,6 +2685,7 @@ def run_dashboard(startup_notice: str = "", local: bool = False, local_dir: Path
                 _pause()
             elif action == "config":
                 cmd_config(local=local, local_dir=local_dir)
+                preview_config = _dashboard_config(local, local_dir)
             elif action == "publish":
                 cmd_publish(False, [], local=local, local_dir=local_dir)
                 _pause()
@@ -2636,8 +2698,10 @@ def run_dashboard(startup_notice: str = "", local: bool = False, local_dir: Path
                     notice = t("preview_restart_failed")
             elif action == "uninstall":
                 cmd_uninstall(True)
+                preview_config = _dashboard_config(local, local_dir)
                 _pause()
     finally:
+        _ACTIVE_PROJECT = None
         _stop_dashboard_preview(preview_handle)
         leave_alt_screen()
 

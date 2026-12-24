@@ -114,6 +114,63 @@ class PaperCliTests(unittest.TestCase):
             self.assertEqual(cmd_all(), 0)
         dashboard.assert_called_once_with(local=True, local_dir=project.resolve())
 
+    def test_all_switches_between_global_and_local_at_the_same_path(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"PAPER_HOME": tmp}):
+            root = Path(tmp).resolve() / "blog"
+            root.mkdir()
+            save_config(posts_dir=root, site_name="1leaf")
+            register_project(save_config(load_local_config(root)))
+            (root / "note.md").write_text("# A note", encoding="utf-8")
+            (root / "index.en.md").write_text("---\ni18n: en\n---\nHi", encoding="utf-8")
+
+            with mock.patch("sys.stdin.isatty", return_value=True), mock.patch(
+                "sys.stdout.isatty", return_value=True
+            ), mock.patch("paper_cli._terminal_menu", side_effect=["global", str(root), "back"]) as menu, mock.patch(
+                "paper_cli.run_dashboard", return_value=0
+            ) as dashboard:
+                self.assertEqual(cmd_all(), 0)
+            entries = menu.call_args_list[0].args[1]
+            self.assertEqual(entries[0][1], "1leaf（全局）")
+            self.assertIn("1 篇文章", entries[0][2])
+            self.assertEqual(entries[1][1], "blog")
+            self.assertEqual(dashboard.call_args_list, [
+                mock.call(local=False, local_dir=None),
+                mock.call(local=True, local_dir=root),
+            ])
+            self.assertEqual((root / "note.md").read_text(encoding="utf-8"), "# A note")
+
+    def test_dashboard_banner_tracks_project_and_does_not_leak_into_library(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"PAPER_HOME": tmp}):
+            root = Path(tmp).resolve()
+            notes = root / "notes"
+            notes.mkdir()
+            draft = notes / "note.md"
+            draft.write_text("# A note", encoding="utf-8")
+            save_config(posts_dir=notes, site_name="1leaf")
+            local = root / "workspace"
+            local.mkdir()
+            save_config(load_local_config(local), posts_dir=notes)
+            banners = []
+
+            def menu(*args, **kwargs):
+                banners.append("\n".join(paper_cli._banner_lines()))
+                return "config" if len(banners) == 1 else "quit"
+
+            with mock.patch("paper_cli._terminal_menu", side_effect=menu), mock.patch(
+                "paper_cli.cmd_config", side_effect=lambda **kw: save_config(site_name="Renamed")
+            ), mock.patch("paper_cli._start_dashboard_preview"), mock.patch("paper_cli._stop_dashboard_preview"):
+                self.assertEqual(run_dashboard(), 0)
+                self.assertIn("published: false", draft.read_text(encoding="utf-8"))
+                self.assertEqual(run_dashboard(local_dir=local), 0)
+            self.assertIn("1leaf（全局）", banners[0])
+            self.assertIn(f"文章目录：{notes}", banners[0])
+            self.assertIn("Renamed（全局）", banners[1])
+            self.assertIn("workspace", banners[2])
+            self.assertIn(f"项目目录：{local}", banners[2])
+            self.assertIn(f"文章目录：{notes}", banners[2])
+            self.assertNotIn("全局", banners[2])
+            self.assertEqual(paper_cli._banner_lines(), [paper_cli.PAPER_BANNER])
+
     def test_terminal_reader_keeps_arrow_escape_sequence_together(self):
         with mock.patch("sys.stdin.fileno", return_value=7), mock.patch(
             "paper_cli.os.read", side_effect=[b"\x1b", b"[", b"B"]
@@ -339,10 +396,11 @@ class PaperCliTests(unittest.TestCase):
                 source.write_text("---\ntitle: Draft\n---\n\nAfter", encoding="utf-8")
                 deadline = time.monotonic() + 5
                 output = config.output_dir / "posts" / "draft" / "index.html"
-                while time.monotonic() < deadline and "After" not in output.read_text(encoding="utf-8"):
+                # The HTML swap precedes the watcher's revision bump.
+                while time.monotonic() < deadline and state.revision == 0:
                     time.sleep(0.05)
-                self.assertIn("After", output.read_text(encoding="utf-8"))
                 self.assertGreater(state.revision, 0)
+                self.assertIn("After", output.read_text(encoding="utf-8"))
             finally:
                 stop.set()
                 watcher.join(timeout=1)

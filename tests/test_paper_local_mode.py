@@ -184,6 +184,40 @@ class PaperLocalModeTests(unittest.TestCase):
             self.assertEqual(_main(["-a"]), 0)
         self.assertNotIn("library_workspace", buf.getvalue())
 
+    def test_all_lists_global_only_without_registering_or_importing(self):
+        notes = Path(self.temp_dir).resolve() / "notes"
+        notes.mkdir()
+        save_config(posts_dir=notes, site_name="1leaf")
+        draft = notes / "old.md"
+        draft.write_text("# Old", encoding="utf-8")
+        for args in (["all"], ["-a"]):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(_main(["--lang", "en", *args]), 0)
+            self.assertIn("1leaf (global)", buf.getvalue())
+            self.assertIn(str(notes), buf.getvalue())
+        self.assertEqual(draft.read_text(encoding="utf-8"), "# Old")
+        self.assertFalse((self.paper_home / "projects").exists())
+
+    def test_list_imports_only_selected_project_markdown(self):
+        local = Path(self.temp_dir) / "workspace"
+        posts = local / "posts"
+        posts.mkdir(parents=True)
+        draft = posts / "note.md"
+        draft.write_text("A draft", encoding="utf-8")
+        other = Path(self.temp_dir) / "other"
+        other.mkdir()
+        save_config(posts_dir=other)
+        unrelated = other / "note.md"
+        unrelated.write_text("Other", encoding="utf-8")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(_main(["list", "-C", str(local)]), 0)
+            self.assertEqual(draft.read_text(encoding="utf-8"), "A draft")
+            save_config(load_local_config(local))
+            self.assertEqual(_main(["list", "-C", str(local)]), 0)
+        self.assertIn("published: false", draft.read_text(encoding="utf-8"))
+        self.assertEqual(unrelated.read_text(encoding="utf-8"), "Other")
+
     def test_cli_all_without_registered_projects(self):
         buf = io.StringIO()
         with redirect_stdout(buf):

@@ -183,6 +183,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "zh_CN": "\n按 Enter 返回菜单……",
         "en_US": "\nPress Enter to return to menu...",
     },
+    "draft_import_failed": {
+        "zh_CN": "⚠️ 无法补写草稿信息，已保留原文件 {path}（{error}）",
+        "en_US": "⚠️ Could not add draft metadata. Original file kept at {path} ({error})",
+    },
     "error_not_linked": {
         "zh_CN": "尚未关联 Markdown 目录。请先执行 paper link，或使用 paper init 创建标准目录。",
         "en_US": "No Markdown posts directory linked. Run `paper link` or `paper init` first.",
@@ -193,9 +197,13 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
 
     # ── Dashboard ──
-    "dashboard_mode_prefix": {
-        "zh_CN": "【当前目录模式：{dir_name}】\n",
-        "en_US": "[Directory Mode: {dir_name}]\n",
+    "global_project": {
+        "zh_CN": "{name}（全局）",
+        "en_US": "{name} (global)",
+    },
+    "project_directory": {
+        "zh_CN": "项目目录：{path}",
+        "en_US": "Project directory: {path}",
     },
     "dashboard_prompt": {
         "zh_CN": "请使用方向键导航，Enter 或数字键选择对应的功能：",
@@ -562,8 +570,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en_US": "📚 Paper Projects ({count})",
     },
     "all_list_header": {
-        "zh_CN": "📚 已注册的 Paper 项目（{count}）：",
-        "en_US": "📚 Registered Paper projects ({count}):",
+        "zh_CN": "📚 Paper 项目库（{count}）：",
+        "en_US": "📚 Paper projects ({count}):",
     },
     "all_list_line": {
         "zh_CN": "  · {name}  {path}  （{count} 篇文章）",
@@ -574,8 +582,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en_US": "{path}  ·  {count} post(s)",
     },
     "all_empty": {
-        "zh_CN": "还没有登记任何项目。在项目目录运行 paper -l init，即可自动登记到 Paper 项目库。",
-        "en_US": "No projects registered yet. Run `paper -l init` inside a project to register it automatically.",
+        "zh_CN": "暂无项目。运行 paper init 创建全局项目，或在项目目录运行 paper -l init。",
+        "en_US": "No projects yet. Run paper init for a global site or paper -l init inside a project.",
     },
     "all_registered": {
         "zh_CN": "✅ 已登记到 Paper 项目库：{path}",
@@ -1965,6 +1973,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "zh_CN": "图片未找到：{filename}",
         "en_US": "Image not found: {filename}",
     },
+    "presentation_open": {"zh_CN": "放映模式", "en_US": "Presentation mode"},
+    "presentation_close": {"zh_CN": "退出放映", "en_US": "Exit presentation"},
+    "presentation_previous": {"zh_CN": "上一页", "en_US": "Previous slide"},
+    "presentation_next": {"zh_CN": "下一页", "en_US": "Next slide"},
     "lightbox_preview": {
         "zh_CN": "图片大图预览",
         "en_US": "Image Preview",
@@ -2015,8 +2027,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en_US": "Link an external Markdown posts directory",
     },
     "help_cmd_all": {
-        "zh_CN": "列出并切换已登记的 Paper 项目",
-        "en_US": "List and switch between registered Paper projects",
+        "zh_CN": "列出并切换全局项目和本地项目",
+        "en_US": "List and switch between the global site and local projects",
     },
     "help_cmd_new": {
         "zh_CN": "创建新文章草稿并打开编辑器",
